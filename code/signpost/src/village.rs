@@ -23,6 +23,10 @@ pub enum Event {
     Gone(u16),
     /// The road to a neighbour is closed.
     Close(u16),
+    /// Somebody has typed in that this block is ours.
+    Claim(Block),
+    /// Somebody has made a mistake in the settings.
+    Careless,
     /// Somebody wants to see all signposts.
     Show(Sender<String>),
     /// A letter is here. Who gets it next?
@@ -152,6 +156,23 @@ impl Office {
                         let (reason, detail) = (6, 2);
                         let _ = line.send(Message::Goodbye { reason, detail });
                     }
+                }
+                Event::Claim(block) => {
+                    let words = format!("{block}: it is mine");
+                    let claim = |s: &mut Signposts| s.claim(block);
+                    self.change(&mut signposts, block, &lines, &words, claim);
+                }
+                Event::Careless => {
+                    for (to, line) in &lines {
+                        for block in signposts.blocks() {
+                            let before = signposts.to_tell(*to, block);
+                            signposts.careless = true;
+                            let after = signposts.to_tell(*to, block);
+                            signposts.careless = false;
+                            self.pass_on(line, block, before, after);
+                        }
+                    }
+                    signposts.careless = true;
                 }
                 Event::Show(answer) => {
                     let _ = answer.send(show(&signposts));

@@ -13,23 +13,32 @@ pub struct Signposts {
     deals: BTreeMap<u16, Deal>,
     /// For each block: who told me, and what.
     heard: BTreeMap<Block, BTreeMap<u16, Way>>,
+    /// A mistake in the settings: I tell everybody everything.
+    pub careless: bool,
 }
 
 impl Signposts {
     /// At the beginning I know only my own block. Its path is empty,
     /// because the letter is already there.
     pub fn new(me: &'static Village, neighbours: &Neighbours) -> Signposts {
-        let way = Way {
-            path: vec![],
-            next: me.address(),
-        };
-        let mine = BTreeMap::from([(me.number, way)]);
         let deal = |(who, deal): &(&Village, Deal)| (who.number, *deal);
-        Signposts {
+        let mut signposts = Signposts {
             me,
             deals: neighbours.iter().map(deal).collect(),
-            heard: BTreeMap::from([(me.block(), mine)]),
-        }
+            heard: BTreeMap::new(),
+            careless: false,
+        };
+        signposts.claim(me.block());
+        signposts
+    }
+
+    /// Say that a block is mine. Nobody checks whether that is true.
+    pub fn claim(&mut self, block: Block) {
+        let way = Way {
+            path: vec![],
+            next: self.me.address(),
+        };
+        self.hear(self.me.number, block, way);
     }
 
     /// Write down what a neighbour says. It takes the place of what the same
@@ -71,7 +80,7 @@ impl Signposts {
     pub fn to_tell(&self, to: u16, block: Block) -> Option<Way> {
         let (from, way) = self.best(block)?;
         let paid = [self.deal(from), self.deal(to)].contains(&Deal::TheyPay);
-        paid.then(|| Way {
+        (paid || self.careless).then(|| Way {
             path: [&[self.me.number], &way.path[..]].concat(),
             next: self.me.address(),
         })
@@ -176,6 +185,24 @@ mod tests {
             // My own block I tell to everybody.
             assert!(mill.to_tell(HILL, block("10.1.0.0/16")).is_some());
         }
+    }
+
+    #[test]
+    fn a_claim_wins_even_if_it_is_false() {
+        let mut mill = mill();
+        mill.claim(block(HARBOUR));
+        assert_eq!(best(&mill), Some(64501));
+        let told = mill.to_tell(HILL, block(HARBOUR)).unwrap();
+        assert_eq!(told.path, [64501]);
+    }
+
+    #[test]
+    fn a_careless_village_tells_everything() {
+        let mut mill = mill();
+        assert_eq!(mill.to_tell(HILL, block(HARBOUR)), None);
+        mill.careless = true;
+        let told = mill.to_tell(HILL, block(HARBOUR)).unwrap();
+        assert_eq!(told.path, [64501, 64502, 64505]);
     }
 
     #[test]
