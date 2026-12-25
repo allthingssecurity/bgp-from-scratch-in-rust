@@ -1,8 +1,8 @@
 //! The talk between two neighbours, over one line.
 
-use crate::country::{HERE, Village, by_number};
+use crate::country::{HERE, Village, name_of};
 use crate::message::Message::{self, *};
-use crate::message::Way;
+use crate::village::{Event, Office};
 use std::io::{Error, ErrorKind, Result, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -13,61 +13,56 @@ use std::time::Duration;
 const SILENCE: u16 = 9;
 
 /// Wait at my door, and talk to everybody who comes.
-pub fn wait(me: &'static Village) -> Result<()> {
-    let door = TcpListener::bind((HERE, me.door))?;
-    println!("{:7} waits at door {}", me.name, me.door);
-    for line in door.incoming() {
-        let line = line?;
+pub fn wait(office: Office, door: TcpListener) {
+    for line in door.incoming().flatten() {
+        let office = office.clone();
         thread::spawn(move || {
-            if let Err(problem) = talk(me, line) {
-                println!("{:7} {problem}", me.name);
+            if let Err(problem) = talk(&office, line) {
+                office.say(&problem.to_string());
             }
         });
     }
-    Ok(())
 }
 
-/// Go to the door of a neighbour, and talk.
-pub fn visit(me: &'static Village, other: &Village) -> Result<()> {
-    talk(me, TcpStream::connect((HERE, other.door))?)
+/// Go to the door of a neighbour, and talk. If nobody is there, or the talk
+/// is over, try again a little later.
+pub fn visit(office: Office, other: &Village) {
+    loop {
+        let line = TcpStream::connect((HERE, other.door));
+        if let Ok(line) = line
+            && let Err(problem) = talk(&office, line)
+        {
+            office.say(&problem.to_string());
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
 }
 
-fn talk(me: &Village, mut line: TcpStream) -> Result<()> {
+fn talk(office: &Office, mut line: TcpStream) -> Result<()> {
     let hello = Open {
-        number: me.number,
+        number: office.me.number,
         silence: SILENCE,
-        id: me.address().octets(),
+        id: office.me.address().octets(),
     };
     line.write_all(&hello.to_bytes())?;
-    println!("{:7} says OPEN: I am {}", me.name, me.number);
+    line.set_read_timeout(Some(Duration::from_secs(SILENCE.into())))?;
     let Open {
         number, silence, ..
     } = Message::read(&mut line)?
     else {
         return Err(Error::other("the first message was not OPEN"));
     };
-    let Some(other) = by_number(number) else {
-        return Err(Error::other(format!("nobody has the number {number}")));
-    };
-    println!(
-        "{:7} hears OPEN: I am {number}, so it is {}",
-        me.name, other.name
-    );
+    if !office.neighbours.iter().any(|one| one.number == number) {
+        return Err(Error::other(format!("{number} is not a neighbour")));
+    }
 
     // Both sides keep to the shorter time.
     let silence = Duration::from_secs(silence.min(SILENCE).into());
     let letters = letter_box(line.try_clone()?, silence / 3);
     letters.send(StillHere).map_err(Error::other)?;
-    let mine = News {
-        way: Way {
-            path: vec![me.number],
-            next: me.address(),
-        },
-        blocks: vec![me.block()],
-    };
-    println!("{:7} says UPDATE: {} through me", me.name, me.block());
-    letters.send(mine).map_err(Error::other)?;
-    let result = listen(me, other, &mut line, silence);
+    office.tell(Event::Here(number, letters.clone()));
+    let result = listen(office, number, &mut line, silence);
+    office.tell(Event::Gone(number));
     if result.is_err() {
         let _ = letters.send(Goodbye {
             reason: 4,
@@ -81,46 +76,25 @@ fn talk(me: &Village, mut line: TcpStream) -> Result<()> {
 
 /// Read what the neighbour says, until it says goodbye or nothing at all.
 fn listen(
-    me: &Village,
-    other: &Village,
+    office: &Office,
+    from: u16,
     line: &mut TcpStream,
     silence: Duration,
 ) -> Result<()> {
     line.set_read_timeout(Some(silence))?;
     loop {
         match Message::read(line) {
-            Ok(Goodbye { .. }) => {
-                println!("{:7} hears NOTIFICATION: goodbye", me.name);
-                return Ok(());
-            }
             Ok(News { way, blocks }) => {
-                for block in blocks {
-                    println!(
-                        "{:7} hears UPDATE: {block}, the way is {:?}, send to {}",
-                        me.name, way.path, way.next
-                    );
-                }
+                office.tell(Event::Heard(from, way, blocks));
             }
-            Ok(message) => {
-                println!(
-                    "{:7} hears {} from {}",
-                    me.name,
-                    message.name(),
-                    other.name
-                );
-            }
+            Ok(StillHere) => {}
+            Ok(Goodbye { .. } | Open { .. }) => return Ok(()),
             Err(e) if is_silence(&e) => {
-                let seconds = silence.as_secs();
-                let why = format!(
-                    "{seconds} seconds of silence. {} is gone",
-                    other.name
-                );
+                let (seconds, name) = (silence.as_secs(), name_of(from));
+                let why = format!("{seconds} seconds of silence from {name}");
                 return Err(Error::other(why));
             }
-            Err(_) => {
-                println!("{:7} the line to {} is closed", me.name, other.name);
-                return Ok(());
-            }
+            Err(_) => return Ok(()),
         }
     }
 }

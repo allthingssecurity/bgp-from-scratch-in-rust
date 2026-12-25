@@ -14,8 +14,31 @@ pub struct Village {
     pub door: u16,
 }
 
-pub const VILLAGES: [Village; 2] =
-    [village("Mill", 64501, 1791), village("Bridge", 64502, 1792)];
+pub const VILLAGES: [Village; 5] = [
+    village("Mill", 64501, 1791),
+    village("Bridge", 64502, 1792),
+    village("Hill", 64503, 1793),
+    village("Lake", 64504, 1794),
+    village("Harbour", 64505, 1795),
+];
+
+/// A road joins two villages.
+pub type Road = (&'static Village, &'static Village);
+
+pub fn roads() -> Vec<Road> {
+    let road = |a: usize, b: usize| (&VILLAGES[a - 1], &VILLAGES[b - 1]);
+    vec![road(1, 2), road(2, 5), road(1, 3), road(3, 4), road(4, 5)]
+}
+
+/// Who lives at the other end of my roads?
+pub fn neighbours(me: &Village, roads: &[Road]) -> Vec<&'static Village> {
+    let other_end = |&(a, b): &Road| match () {
+        _ if a == me => Some(b),
+        _ if b == me => Some(a),
+        _ => None,
+    };
+    roads.iter().filter_map(other_end).collect()
+}
 
 const fn village(name: &'static str, number: u16, door: u16) -> Village {
     Village { name, number, door }
@@ -44,6 +67,10 @@ pub fn by_name(name: &str) -> Option<&'static Village> {
     VILLAGES.iter().find(|one| one.name == name)
 }
 
-pub fn by_number(number: u16) -> Option<&'static Village> {
-    VILLAGES.iter().find(|one| one.number == number)
+/// For the screen: names are easier to read than numbers.
+pub fn name_of(number: u16) -> String {
+    match VILLAGES.iter().find(|one| one.number == number) {
+        Some(village) => village.name.to_string(),
+        None => number.to_string(),
+    }
 }

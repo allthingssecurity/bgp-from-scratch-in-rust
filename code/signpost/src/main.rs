@@ -3,11 +3,13 @@
 
 mod block;
 mod country;
+mod map;
 mod message;
+mod signposts;
 mod talk;
+mod village;
 
 use block::Block;
-use country::by_name;
 use std::io::{Error, Result};
 
 fn main() {
@@ -18,10 +20,11 @@ fn main() {
             println!("signpost {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        ["country", ref rest @ ..] => map::run(rest),
         [name] => village(name),
         ["is", address, "in", block] => is_in(address, block),
         _ => {
-            println!("signpost knows: Bridge, Mill, is ADDRESS in BLOCK");
+            println!("signpost knows: country, Mill, is ADDRESS in BLOCK");
             Ok(())
         }
     };
@@ -30,13 +33,14 @@ fn main() {
     }
 }
 
-/// Bridge waits at its door. Mill goes there.
+/// One village in this window. The others run in other windows.
 fn village(name: &str) -> Result<()> {
     let nobody = || Error::other(format!("there is no village called {name}"));
-    let me = by_name(name).ok_or_else(nobody)?;
-    match by_name("Bridge") {
-        Some(bridge) if bridge != me => talk::visit(me, bridge),
-        _ => talk::wait(me),
+    let me = country::by_name(name).ok_or_else(nobody)?;
+    let neighbours = country::neighbours(me, &country::roads());
+    let _office = village::Office::open(me, neighbours, true)?;
+    loop {
+        std::thread::park();
     }
 }
 

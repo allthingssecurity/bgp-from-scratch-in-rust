@@ -24,6 +24,10 @@ impl Block {
         Block::new(start.parse().ok()?, length.parse().ok()?)
     }
 
+    pub fn length(&self) -> u8 {
+        self.length
+    }
+
     /// Does this address belong to the block?
     pub fn has(&self, address: Ipv4Addr) -> bool {
         u32::from(address) & mask(self.length) == self.start

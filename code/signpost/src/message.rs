@@ -96,16 +96,6 @@ impl Message {
         Message::from_parts(head[18], &content)
             .ok_or(Error::other("I can't read this message"))
     }
-
-    /// The name that the rules of BGP give it, for the screen.
-    pub fn name(&self) -> &'static str {
-        match self {
-            Open { .. } => "OPEN",
-            News { .. } => "UPDATE",
-            Goodbye { .. } => "NOTIFICATION",
-            StillHere => "KEEPALIVE",
-        }
-    }
 }
 
 // The numbers of the facts about a way, and what must stand before each.
