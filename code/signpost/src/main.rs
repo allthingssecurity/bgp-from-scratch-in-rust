@@ -8,9 +8,11 @@ mod message;
 mod signposts;
 mod talk;
 mod village;
+mod world;
 
 use block::Block;
-use std::io::{Error, Result};
+use std::io::{BufReader, Error, Result};
+use world::World;
 
 fn main() {
     let words: Vec<String> = std::env::args().skip(1).collect();
@@ -21,10 +23,13 @@ fn main() {
             Ok(())
         }
         ["country", ref rest @ ..] => map::run(rest),
+        ["world", ref addresses @ ..] => world(addresses),
         [name] => village(name),
         ["is", address, "in", block] => is_in(address, block),
         _ => {
-            println!("signpost knows: country, Mill, is ADDRESS in BLOCK");
+            println!(
+                "signpost knows: country, world, Mill, is ADDRESS in BLOCK"
+            );
             Ok(())
         }
     };
@@ -50,5 +55,26 @@ fn is_in(address: &str, block: &str) -> Result<()> {
     let not_a_block = || Error::other(format!("{block} is not a block"));
     let block = Block::from_text(block).ok_or_else(not_a_block)?;
     println!("{}", if block.has(address) { "yes" } else { "no" });
+    Ok(())
+}
+
+/// Read the table of the world, and look for the way to each address.
+fn world(addresses: &[&str]) -> Result<()> {
+    let mut file = BufReader::with_capacity(1 << 20, std::io::stdin());
+    let world = World::read(&mut file)?;
+    println!("{} blocks, {} owners", world.blocks(), world.owners());
+    println!("{} ways were in the file", world.heard);
+    println!("networks on the shortest way:");
+    for (length, count) in world.lengths().iter().enumerate().skip(1) {
+        println!("{length:4} {count:8}");
+    }
+    for text in addresses {
+        match world.find(text.parse().map_err(Error::other)?) {
+            None => println!("{text}: no signpost"),
+            Some((block, path)) => {
+                println!("{text}: {block}, the way {path:?}")
+            }
+        }
+    }
     Ok(())
 }

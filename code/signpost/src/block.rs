@@ -18,6 +18,12 @@ impl Block {
             .then_some(Block { start, length })
     }
 
+    /// The block of this length that has the address.
+    pub fn around(address: Ipv4Addr, length: u8) -> Block {
+        let start = u32::from(address) & mask(length);
+        Block { start, length }
+    }
+
     /// From a text such as 10.5.0.0/16.
     pub fn from_text(text: &str) -> Option<Block> {
         let (start, length) = text.split_once('/')?;
