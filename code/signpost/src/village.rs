@@ -1,8 +1,8 @@
 //! One village at work: it hears, decides, and passes the news on.
 
 use crate::block::Block;
-use crate::country::{HERE, Village, name_of};
-use crate::message::{Message, News};
+use crate::country::{HERE, Neighbours, Village, name_of};
+use crate::message::{Message, News, Way};
 use crate::signposts::Signposts;
 use crate::talk;
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,7 +33,7 @@ pub enum Event {
 #[derive(Clone)]
 pub struct Office {
     pub me: &'static Village,
-    pub neighbours: Vec<&'static Village>,
+    pub neighbours: Neighbours,
     /// Does this village write on the screen what it does?
     pub loud: bool,
     desk: Sender<Event>,
@@ -75,7 +75,7 @@ impl Office {
     /// Open the village. It talks to all its neighbours at the same time.
     pub fn open(
         me: &'static Village,
-        neighbours: Vec<&'static Village>,
+        neighbours: Neighbours,
         loud: bool,
     ) -> Result<Office> {
         let taken = |e| Error::other(format!("door {}: {e}", me.door));
@@ -93,7 +93,7 @@ impl Office {
         let one = office.clone();
         thread::spawn(move || one.work(events));
         // One line for each road: the smaller number goes to the larger.
-        for other in office.neighbours.clone() {
+        for (other, _) in office.neighbours.clone() {
             if me.number < other.number {
                 let one = office.clone();
                 thread::spawn(move || talk::visit(one, other));
@@ -106,16 +106,15 @@ impl Office {
 
     /// Take one event after the other from the desk.
     fn work(&self, events: Receiver<Event>) {
-        let mut signposts = Signposts::new(self.me);
+        let mut signposts = Signposts::new(self.me, &self.neighbours);
         let mut lines = Lines::new();
         for event in events {
             match event {
                 Event::Here(number, line) => {
                     self.say(&format!("talks to {}", name_of(number)));
                     for block in signposts.blocks() {
-                        if signposts.best(block).is_some() {
-                            self.pass_on(&signposts, block, [&line]);
-                        }
+                        let way = signposts.to_tell(number, block);
+                        self.pass_on(&line, block, None, way);
                     }
                     lines.insert(number, line);
                 }
@@ -177,8 +176,7 @@ impl Office {
         self.change(signposts, block, lines, &words, take_back);
     }
 
-    /// Change the book. If my signpost is another one now, say so to all
-    /// neighbours.
+    /// Change the book. Then tell each neighbour what is different for it.
     fn change(
         &self,
         signposts: &mut Signposts,
@@ -187,10 +185,16 @@ impl Office {
         words: &str,
         change: impl FnOnce(&mut Signposts),
     ) {
-        let before = signposts.to_tell(block);
+        let to_tell = |signposts: &Signposts| -> Vec<Option<Way>> {
+            lines
+                .keys()
+                .map(|to| signposts.to_tell(*to, block))
+                .collect()
+        };
+        let before = to_tell(signposts);
         let old = signposts.best(block).map(|(from, _)| from);
         change(signposts);
-        let after = signposts.to_tell(block);
+        let after = to_tell(signposts);
         let new = signposts.best(block).map(|(from, _)| from);
         let sign = match new {
             _ if new == old => String::new(),
@@ -198,32 +202,35 @@ impl Office {
             None => " -> no signpost".to_string(),
         };
         self.say(&format!("hears {words}{sign}"));
-        if after != before {
-            self.pass_on(signposts, block, lines.values());
+        for (line, (before, after)) in
+            lines.values().zip(before.into_iter().zip(after))
+        {
+            self.pass_on(line, block, before, after);
         }
     }
 
-    /// Tell the best way, or that there is none any more.
-    fn pass_on<'a>(
+    /// Tell one neighbour the new way, or that there is none any more. If
+    /// nothing is different, say nothing.
+    fn pass_on(
         &self,
-        signposts: &Signposts,
+        line: &Sender<Message>,
         block: Block,
-        lines: impl IntoIterator<Item = &'a Sender<Message>>,
+        before: Option<Way>,
+        after: Option<Way>,
     ) {
-        let way = signposts.to_tell(block);
-        let (taken_back, blocks) = match way {
+        if before == after {
+            return;
+        }
+        let (taken_back, blocks) = match after {
             Some(_) => (vec![], vec![block]),
             None => (vec![block], vec![]),
         };
-        let news = News {
+        self.sent.fetch_add(1, Relaxed);
+        let _ = line.send(Message::News(News {
             taken_back,
-            way,
+            way: after,
             blocks,
-        };
-        for line in lines {
-            self.sent.fetch_add(1, Relaxed);
-            let _ = line.send(Message::News(news.clone()));
-        }
+        }));
     }
 }
 

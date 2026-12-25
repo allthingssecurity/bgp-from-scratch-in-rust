@@ -22,26 +22,49 @@ pub const VILLAGES: [Village; 5] = [
     village("Harbour", 64505, 1795),
 ];
 
-/// A road joins two villages.
-pub type Road = (&'static Village, &'static Village);
-
-pub fn roads() -> Vec<Road> {
-    let road = |a: usize, b: usize| (&VILLAGES[a - 1], &VILLAGES[b - 1]);
-    vec![road(1, 2), road(2, 5), road(1, 3), road(3, 4), road(4, 5)]
+const fn village(name: &'static str, number: u16, door: u16) -> Village {
+    Village { name, number, door }
 }
 
-/// Who lives at the other end of my roads?
-pub fn neighbours(me: &Village, roads: &[Road]) -> Vec<&'static Village> {
-    let other_end = |&(a, b): &Road| match () {
-        _ if a == me => Some(b),
-        _ if b == me => Some(a),
+/// Who pays for a road? In this order I like to use them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Deal {
+    TheyPay,
+    NobodyPays,
+    IPay,
+}
+use Deal::*;
+
+/// A road joins two villages.
+#[derive(Clone, Copy)]
+pub struct Road {
+    pub a: &'static Village,
+    pub b: &'static Village,
+    /// Does `a` pay `b`? If not, they are equals.
+    pub a_pays: bool,
+}
+
+pub fn roads() -> Vec<Road> {
+    let pays = |a: usize, b: usize| Road {
+        a: &VILLAGES[a - 1],
+        b: &VILLAGES[b - 1],
+        a_pays: true,
+    };
+    vec![pays(1, 2), pays(2, 5), pays(1, 3), pays(3, 4), pays(4, 5)]
+}
+
+pub type Neighbours = Vec<(&'static Village, Deal)>;
+
+/// Who lives at the other end of my roads, and who pays?
+pub fn neighbours(me: &Village, roads: &[Road]) -> Neighbours {
+    let other_end = |road: &Road| match road.a_pays {
+        true if road.a == me => Some((road.b, IPay)),
+        true if road.b == me => Some((road.a, TheyPay)),
+        false if road.a == me => Some((road.b, NobodyPays)),
+        false if road.b == me => Some((road.a, NobodyPays)),
         _ => None,
     };
     roads.iter().filter_map(other_end).collect()
-}
-
-const fn village(name: &'static str, number: u16, door: u16) -> Village {
-    Village { name, number, door }
 }
 
 impl Village {

@@ -52,7 +52,11 @@ fn talk(office: &Office, mut line: TcpStream) -> Result<()> {
     else {
         return Err(Error::other("the first message was not OPEN"));
     };
-    if !office.neighbours.iter().any(|one| one.number == number) {
+    if !office
+        .neighbours
+        .iter()
+        .any(|(who, _)| who.number == number)
+    {
         return Err(Error::other(format!("{number} is not a neighbour")));
     }
 

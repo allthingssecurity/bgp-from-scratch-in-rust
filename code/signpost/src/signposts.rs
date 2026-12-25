@@ -2,13 +2,15 @@
 //! lines and no threads here.
 
 use crate::block::Block;
-use crate::country::Village;
+use crate::country::{Deal, Neighbours, Village};
 use crate::message::Way;
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
 pub struct Signposts {
     me: &'static Village,
+    /// What have I agreed with each neighbour?
+    deals: BTreeMap<u16, Deal>,
     /// For each block: who told me, and what.
     heard: BTreeMap<Block, BTreeMap<u16, Way>>,
 }
@@ -16,14 +18,16 @@ pub struct Signposts {
 impl Signposts {
     /// At the beginning I know only my own block. Its path is empty,
     /// because the letter is already there.
-    pub fn new(me: &'static Village) -> Signposts {
+    pub fn new(me: &'static Village, neighbours: &Neighbours) -> Signposts {
         let way = Way {
             path: vec![],
             next: me.address(),
         };
         let mine = BTreeMap::from([(me.number, way)]);
+        let deal = |(who, deal): &(&Village, Deal)| (who.number, *deal);
         Signposts {
             me,
+            deals: neighbours.iter().map(deal).collect(),
             heard: BTreeMap::from([(me.block(), mine)]),
         }
     }
@@ -46,20 +50,28 @@ impl Signposts {
         }
     }
 
-    /// The shortest way. If two are equally short, the neighbour with the
-    /// smaller number wins.
+    /// The best way. Money comes first, then the length. If both are equal,
+    /// the neighbour with the smaller number wins.
     pub fn best(&self, block: Block) -> Option<(u16, &Way)> {
         let ways = self.heard.get(&block)?;
-        let (from, way) = ways
-            .iter()
-            .min_by_key(|(from, way)| (way.path.len(), **from))?;
+        let order = |(from, way): &(&u16, &Way)| {
+            (self.deal(**from), way.path.len(), **from)
+        };
+        let (from, way) = ways.iter().min_by_key(order)?;
         Some((*from, way))
     }
 
-    /// What I tell my neighbours: the best way, with my own number in front.
-    pub fn to_tell(&self, block: Block) -> Option<Way> {
-        let (_, way) = self.best(block)?;
-        Some(Way {
+    /// My own block costs nothing, so it counts like the best deal.
+    fn deal(&self, number: u16) -> Deal {
+        *self.deals.get(&number).unwrap_or(&Deal::TheyPay)
+    }
+
+    /// What I tell this neighbour: the best way, with my own number in
+    /// front. But only if one of the two pays me for the letters.
+    pub fn to_tell(&self, to: u16, block: Block) -> Option<Way> {
+        let (from, way) = self.best(block)?;
+        let paid = [self.deal(from), self.deal(to)].contains(&Deal::TheyPay);
+        paid.then(|| Way {
             path: [&[self.me.number], &way.path[..]].concat(),
             next: self.me.address(),
         })
@@ -83,7 +95,7 @@ impl Signposts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::country::VILLAGES;
+    use crate::country::{Deal::*, VILLAGES};
 
     const HARBOUR: &str = "10.5.0.0/16";
 
@@ -98,12 +110,20 @@ mod tests {
         }
     }
 
+    const BRIDGE: u16 = 64502;
+    const HILL: u16 = 64503;
+
     /// Mill, after its two neighbours have told it about Harbour.
-    fn mill() -> Signposts {
-        let mut mill = Signposts::new(&VILLAGES[0]);
-        mill.hear(64503, block(HARBOUR), way(&[64503, 64504, 64505]));
-        mill.hear(64502, block(HARBOUR), way(&[64502, 64505]));
+    fn mill_with(bridge: Deal, hill: Deal) -> Signposts {
+        let neighbours = vec![(&VILLAGES[1], bridge), (&VILLAGES[2], hill)];
+        let mut mill = Signposts::new(&VILLAGES[0], &neighbours);
+        mill.hear(HILL, block(HARBOUR), way(&[64503, 64504, 64505]));
+        mill.hear(BRIDGE, block(HARBOUR), way(&[64502, 64505]));
         mill
+    }
+
+    fn mill() -> Signposts {
+        mill_with(IPay, IPay)
     }
 
     fn best(signposts: &Signposts) -> Option<u16> {
@@ -113,7 +133,9 @@ mod tests {
     #[test]
     fn the_shorter_way_wins() {
         assert_eq!(best(&mill()), Some(64502));
-        let told = mill().to_tell(block(HARBOUR)).unwrap();
+        let told = mill_with(TheyPay, IPay)
+            .to_tell(HILL, block(HARBOUR))
+            .unwrap();
         assert_eq!(told.path, [64501, 64502, 64505]);
         assert_eq!(told.next, Ipv4Addr::new(10, 1, 0, 1));
     }
@@ -123,6 +145,37 @@ mod tests {
         let mut mill = mill();
         mill.hear(64503, block(HARBOUR), way(&[64503, 64505]));
         assert_eq!(best(&mill), Some(64502));
+    }
+
+    #[test]
+    fn money_comes_before_the_length() {
+        assert_eq!(best(&mill_with(IPay, TheyPay)), Some(HILL));
+        assert_eq!(best(&mill_with(IPay, NobodyPays)), Some(HILL));
+        assert_eq!(best(&mill_with(NobodyPays, TheyPay)), Some(HILL));
+        assert_eq!(best(&mill_with(NobodyPays, NobodyPays)), Some(BRIDGE));
+    }
+
+    /// Nobody carries letters between two others for nothing.
+    #[test]
+    fn i_tell_a_way_only_if_one_of_the_two_pays() {
+        for (from, to, told) in [
+            (TheyPay, TheyPay, true),
+            (TheyPay, NobodyPays, true),
+            (TheyPay, IPay, true),
+            (NobodyPays, TheyPay, true),
+            (IPay, TheyPay, true),
+            (NobodyPays, NobodyPays, false),
+            (NobodyPays, IPay, false),
+            (IPay, NobodyPays, false),
+            (IPay, IPay, false),
+        ] {
+            let mut mill = mill_with(from, to);
+            mill.take_back(HILL, block(HARBOUR));
+            let way = mill.to_tell(HILL, block(HARBOUR));
+            assert_eq!(way.is_some(), told, "{from:?} {to:?}");
+            // My own block I tell to everybody.
+            assert!(mill.to_tell(HILL, block("10.1.0.0/16")).is_some());
+        }
     }
 
     #[test]
@@ -140,7 +193,7 @@ mod tests {
         assert_eq!(best(&mill), Some(64503));
         mill.take_back(64503, block(HARBOUR));
         assert_eq!(best(&mill), None);
-        assert_eq!(mill.to_tell(block(HARBOUR)), None);
+        assert_eq!(mill.to_tell(HILL, block(HARBOUR)), None);
     }
 
     #[test]

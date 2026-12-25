@@ -25,7 +25,7 @@ pub fn run(mut words: &[&str]) -> Result<()> {
     while !words.is_empty() {
         words = match words {
             ["build", "all", rest @ ..] => {
-                roads = all_roads();
+                roads = all_roads()?;
                 rest
             }
             ["build", a, b, rest @ ..] => {
@@ -38,7 +38,8 @@ pub fn run(mut words: &[&str]) -> Result<()> {
             }
             ["leave", name, rest @ ..] => {
                 let me = find(name)?;
-                let mine = roads.iter().filter(|(a, b)| *a == me || *b == me);
+                let mine =
+                    roads.iter().filter(|one| one.a == me || one.b == me);
                 later.push(Later::Close(mine.copied().collect()));
                 rest
             }
@@ -63,7 +64,7 @@ pub fn run(mut words: &[&str]) -> Result<()> {
             Later::Letter(from, to) => walk(&offices, from, to)?,
             Later::Close(roads) => {
                 println!();
-                for (a, b) in roads {
+                for Road { a, b, .. } in roads {
                     println!("The road {} - {} is closed.", a.name, b.name);
                     for (me, other) in [(a, b), (b, a)] {
                         let office = offices.iter().find(|one| one.me == me);
@@ -94,12 +95,15 @@ fn quiet(offices: &[Office]) -> usize {
     }
 }
 
-/// Every village has a road to every other one.
-fn all_roads() -> Vec<Road> {
-    let pairs = VILLAGES
-        .iter()
-        .flat_map(|a| VILLAGES.iter().map(move |b| (a, b)));
-    pairs.filter(|(a, b)| a.number < b.number).collect()
+/// Every village has a road to every other one, and nobody pays.
+fn all_roads() -> Result<Vec<Road>> {
+    let mut roads = Vec::new();
+    for a in &VILLAGES {
+        for b in VILLAGES.iter().filter(|b| a.number < b.number) {
+            roads.push(road(a.name, b.name)?);
+        }
+    }
+    Ok(roads)
 }
 
 fn find(name: &str) -> Result<&'static Village> {
@@ -107,8 +111,13 @@ fn find(name: &str) -> Result<&'static Village> {
     by_name(name).ok_or_else(nobody)
 }
 
+/// A new road between equals.
 fn road(a: &str, b: &str) -> Result<Road> {
-    Ok((find(a)?, find(b)?))
+    Ok(Road {
+        a: find(a)?,
+        b: find(b)?,
+        a_pays: false,
+    })
 }
 
 fn show(offices: &[Office]) -> Result<()> {
