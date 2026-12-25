@@ -2,13 +2,15 @@
 
 use crate::block::Block;
 use crate::country::{HERE, Village, name_of};
-use crate::message::{Message, Way};
+use crate::message::{Message, News};
 use crate::signposts::Signposts;
 use crate::talk;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Error, Result};
 use std::net::{Ipv4Addr, TcpListener};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 /// Things that happen, one after the other.
@@ -16,9 +18,11 @@ pub enum Event {
     /// A neighbour is on the line. Letters for it go in here.
     Here(u16, Sender<Message>),
     /// A neighbour has news.
-    Heard(u16, Way, Vec<Block>),
+    Heard(u16, News),
     /// The line to a neighbour has ended.
     Gone(u16),
+    /// The road to a neighbour is closed.
+    Close(u16),
     /// Somebody wants to see all signposts.
     Show(Sender<String>),
     /// A letter is here. Who gets it next?
@@ -33,7 +37,14 @@ pub struct Office {
     /// Does this village write on the screen what it does?
     pub loud: bool,
     desk: Sender<Event>,
+    /// The neighbours to whom we talk now, and those whose road is closed.
+    taken: Arc<Mutex<BTreeSet<u16>>>,
+    closed: Arc<Mutex<BTreeSet<u16>>>,
+    /// How many messages with news have we sent?
+    pub sent: Arc<AtomicUsize>,
 }
+
+type Lines = BTreeMap<u16, Sender<Message>>;
 
 impl Office {
     pub fn say(&self, words: &str) {
@@ -44,6 +55,21 @@ impl Office {
 
     pub fn tell(&self, event: Event) {
         let _ = self.desk.send(event);
+    }
+
+    /// There is only one line for each road, and none for a closed one.
+    pub fn may_talk_to(&self, number: u16) -> bool {
+        !self.closed.lock().unwrap().contains(&number)
+            && self.taken.lock().unwrap().insert(number)
+    }
+
+    pub fn talk_is_over(&self, number: u16) {
+        self.taken.lock().unwrap().remove(&number);
+    }
+
+    pub fn close(&self, number: u16) {
+        self.closed.lock().unwrap().insert(number);
+        self.tell(Event::Close(number));
     }
 
     /// Open the village. It talks to all its neighbours at the same time.
@@ -60,6 +86,9 @@ impl Office {
             neighbours,
             loud,
             desk,
+            taken: Arc::default(),
+            closed: Arc::default(),
+            sent: Arc::default(),
         };
         let one = office.clone();
         thread::spawn(move || one.work(events));
@@ -78,24 +107,52 @@ impl Office {
     /// Take one event after the other from the desk.
     fn work(&self, events: Receiver<Event>) {
         let mut signposts = Signposts::new(self.me);
-        let mut lines = BTreeMap::new();
+        let mut lines = Lines::new();
         for event in events {
             match event {
                 Event::Here(number, line) => {
                     self.say(&format!("talks to {}", name_of(number)));
                     for block in signposts.blocks() {
-                        pass_on(&signposts, block, [&line]);
+                        if signposts.best(block).is_some() {
+                            self.pass_on(&signposts, block, [&line]);
+                        }
                     }
                     lines.insert(number, line);
                 }
-                Event::Heard(from, way, blocks) => {
-                    for block in blocks {
-                        self.hear(&mut signposts, from, &way, block, &lines);
+                Event::Heard(from, news) => {
+                    for block in news.taken_back {
+                        self.lose(&mut signposts, from, block, &lines);
+                    }
+                    for block in news.blocks {
+                        let way = news.way.clone().expect("checked before");
+                        let mut words =
+                            format!("{block}: {}", names(&way.path));
+                        if way.path.contains(&self.me.number) {
+                            words += " (a circle)";
+                        }
+                        let hear = |s: &mut Signposts| s.hear(from, block, way);
+                        self.change(
+                            &mut signposts,
+                            block,
+                            &lines,
+                            &words,
+                            hear,
+                        );
                     }
                 }
                 Event::Gone(number) => {
                     self.say(&format!("the line to {} ended", name_of(number)));
                     lines.remove(&number);
+                    for block in signposts.blocks() {
+                        self.lose(&mut signposts, number, block, &lines);
+                    }
+                }
+                Event::Close(number) => {
+                    if let Some(line) = lines.get(&number) {
+                        // 6, 2: the people here have closed it.
+                        let (reason, detail) = (6, 2);
+                        let _ = line.send(Message::Goodbye { reason, detail });
+                    }
                 }
                 Event::Show(answer) => {
                     let _ = answer.send(show(&signposts));
@@ -107,44 +164,65 @@ impl Office {
         }
     }
 
-    /// Write the news down. If my signpost changes, tell all neighbours.
-    fn hear(
+    /// What this neighbour has said about the block no longer counts.
+    fn lose(
         &self,
         signposts: &mut Signposts,
         from: u16,
-        way: &Way,
         block: Block,
-        lines: &BTreeMap<u16, Sender<Message>>,
+        lines: &Lines,
+    ) {
+        let words = format!("{block}: not through {}", name_of(from));
+        let take_back = |s: &mut Signposts| s.take_back(from, block);
+        self.change(signposts, block, lines, &words, take_back);
+    }
+
+    /// Change the book. If my signpost is another one now, say so to all
+    /// neighbours.
+    fn change(
+        &self,
+        signposts: &mut Signposts,
+        block: Block,
+        lines: &Lines,
+        words: &str,
+        change: impl FnOnce(&mut Signposts),
     ) {
         let before = signposts.to_tell(block);
         let old = signposts.best(block).map(|(from, _)| from);
-        signposts.hear(from, block, way.clone());
+        change(signposts);
+        let after = signposts.to_tell(block);
         let new = signposts.best(block).map(|(from, _)| from);
-        let mut words = format!("hears {block}: {}", names(&way.path));
-        if way.path.contains(&self.me.number) {
-            words += " (a circle)";
-        } else if let Some(new) = new.filter(|_| new != old) {
-            words += &format!(" -> signpost to {}", name_of(new));
-        }
-        self.say(&words);
-        if signposts.to_tell(block) != before {
-            pass_on(signposts, block, lines.values());
+        let sign = match new {
+            _ if new == old => String::new(),
+            Some(new) => format!(" -> signpost to {}", name_of(new)),
+            None => " -> no signpost".to_string(),
+        };
+        self.say(&format!("hears {words}{sign}"));
+        if after != before {
+            self.pass_on(signposts, block, lines.values());
         }
     }
-}
 
-fn pass_on<'a>(
-    signposts: &Signposts,
-    block: Block,
-    lines: impl IntoIterator<Item = &'a Sender<Message>>,
-) {
-    if let Some(way) = signposts.to_tell(block) {
+    /// Tell the best way, or that there is none any more.
+    fn pass_on<'a>(
+        &self,
+        signposts: &Signposts,
+        block: Block,
+        lines: impl IntoIterator<Item = &'a Sender<Message>>,
+    ) {
+        let way = signposts.to_tell(block);
+        let (taken_back, blocks) = match way {
+            Some(_) => (vec![], vec![block]),
+            None => (vec![block], vec![]),
+        };
+        let news = News {
+            taken_back,
+            way,
+            blocks,
+        };
         for line in lines {
-            let way = way.clone();
-            let _ = line.send(Message::News {
-                way,
-                blocks: vec![block],
-            });
+            self.sent.fetch_add(1, Relaxed);
+            let _ = line.send(Message::News(news.clone()));
         }
     }
 }

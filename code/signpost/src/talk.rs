@@ -56,6 +56,10 @@ fn talk(office: &Office, mut line: TcpStream) -> Result<()> {
         return Err(Error::other(format!("{number} is not a neighbour")));
     }
 
+    if !office.may_talk_to(number) {
+        return Ok(()); // the road is closed, or we talk already
+    }
+
     // Both sides keep to the shorter time.
     let silence = Duration::from_secs(silence.min(SILENCE).into());
     let letters = letter_box(line.try_clone()?, silence / 3);
@@ -63,6 +67,7 @@ fn talk(office: &Office, mut line: TcpStream) -> Result<()> {
     office.tell(Event::Here(number, letters.clone()));
     let result = listen(office, number, &mut line, silence);
     office.tell(Event::Gone(number));
+    office.talk_is_over(number);
     if result.is_err() {
         let _ = letters.send(Goodbye {
             reason: 4,
@@ -84,9 +89,7 @@ fn listen(
     line.set_read_timeout(Some(silence))?;
     loop {
         match Message::read(line) {
-            Ok(News { way, blocks }) => {
-                office.tell(Event::Heard(from, way, blocks));
-            }
+            Ok(News(news)) => office.tell(Event::Heard(from, news)),
             Ok(StillHere) => {}
             Ok(Goodbye { .. } | Open { .. }) => return Ok(()),
             Err(e) if is_silence(&e) => {

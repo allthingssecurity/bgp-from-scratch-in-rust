@@ -6,41 +6,100 @@ use crate::country::{neighbours, roads};
 use crate::village::{Event, Office};
 use std::io::{Error, Result};
 use std::net::Ipv4Addr;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
 
-/// What the reader wants: `build Hill Harbour`, `letter Mill 10.5.7.20`.
+/// Something that happens after all signposts are up.
+enum Later {
+    Close(Vec<Road>),
+    Letter(&'static Village, Ipv4Addr),
+}
+
+/// What the reader wants, for example `close Bridge Harbour`, and then
+/// `letter Mill 10.5.7.20`.
 pub fn run(mut words: &[&str]) -> Result<()> {
     let mut roads = roads();
-    let mut letters = Vec::new();
+    let mut later = Vec::new();
     while !words.is_empty() {
         words = match words {
+            ["build", "all", rest @ ..] => {
+                roads = all_roads();
+                rest
+            }
             ["build", a, b, rest @ ..] => {
                 roads.push(road(a, b)?);
                 rest
             }
+            ["close", a, b, rest @ ..] => {
+                later.push(Later::Close(vec![road(a, b)?]));
+                rest
+            }
+            ["leave", name, rest @ ..] => {
+                let me = find(name)?;
+                let mine = roads.iter().filter(|(a, b)| *a == me || *b == me);
+                later.push(Later::Close(mine.copied().collect()));
+                rest
+            }
             ["letter", from, to, rest @ ..] => {
-                let to: Ipv4Addr = to.parse().map_err(Error::other)?;
-                letters.push((find(from)?, to));
+                let to = to.parse().map_err(Error::other)?;
+                later.push(Later::Letter(find(from)?, to));
                 rest
             }
             _ => return Err(Error::other(format!("what is {}?", words[0]))),
         };
     }
 
+    let letters = later.iter().any(|one| matches!(one, Later::Letter(..)));
     let mut offices = Vec::new();
     for me in &VILLAGES {
-        let loud = me.name == "Mill" && letters.is_empty();
+        let loud = me.name == "Mill" && !letters;
         offices.push(Office::open(me, neighbours(me, &roads), loud)?);
     }
-    thread::sleep(Duration::from_millis(1500));
-    if letters.is_empty() {
+    let mut messages = quiet(&offices);
+    for one in later {
+        match one {
+            Later::Letter(from, to) => walk(&offices, from, to)?,
+            Later::Close(roads) => {
+                println!();
+                for (a, b) in roads {
+                    println!("The road {} - {} is closed.", a.name, b.name);
+                    for (me, other) in [(a, b), (b, a)] {
+                        let office = offices.iter().find(|one| one.me == me);
+                        office.expect("all are open").close(other.number);
+                    }
+                }
+                let now = quiet(&offices);
+                println!("After {} messages it is quiet.", now - messages);
+                messages = now;
+            }
+        }
+    }
+    if !letters {
         show(&offices)?;
     }
-    letters
+    Ok(())
+}
+
+/// Wait until nobody has anything new to say. How many messages were sent?
+fn quiet(offices: &[Office]) -> usize {
+    let count = || offices.iter().map(|one| one.sent.load(Relaxed)).sum();
+    loop {
+        let before: usize = count();
+        thread::sleep(Duration::from_millis(800));
+        if count() == before && before > 0 {
+            return before;
+        }
+    }
+}
+
+/// Every village has a road to every other one.
+fn all_roads() -> Vec<Road> {
+    let pairs = VILLAGES
         .iter()
-        .try_for_each(|(from, to)| walk(&offices, from, *to))
+        .flat_map(|a| VILLAGES.iter().map(move |b| (a, b)));
+    pairs.filter(|(a, b)| a.number < b.number).collect()
 }
 
 fn find(name: &str) -> Result<&'static Village> {

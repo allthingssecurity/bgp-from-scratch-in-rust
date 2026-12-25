@@ -39,6 +39,13 @@ impl Signposts {
         }
     }
 
+    /// The neighbour takes back what it has said about this block.
+    pub fn take_back(&mut self, from: u16, block: Block) {
+        if let Some(ways) = self.heard.get_mut(&block) {
+            ways.remove(&from);
+        }
+    }
+
     /// The shortest way. If two are equally short, the neighbour with the
     /// smaller number wins.
     pub fn best(&self, block: Block) -> Option<(u16, &Way)> {
@@ -124,6 +131,16 @@ mod tests {
         let long = way(&[64502, 64510, 64509, 64508, 64505]);
         mill.hear(64502, block(HARBOUR), long);
         assert_eq!(best(&mill), Some(64503));
+    }
+
+    #[test]
+    fn what_is_taken_back_no_longer_counts() {
+        let mut mill = mill();
+        mill.take_back(64502, block(HARBOUR));
+        assert_eq!(best(&mill), Some(64503));
+        mill.take_back(64503, block(HARBOUR));
+        assert_eq!(best(&mill), None);
+        assert_eq!(mill.to_tell(block(HARBOUR)), None);
     }
 
     #[test]

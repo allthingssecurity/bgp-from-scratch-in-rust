@@ -18,14 +18,23 @@ pub enum Message {
         silence: u16,
         id: [u8; 4],
     },
-    /// UPDATE: the news. These blocks can be reached through me.
-    News { way: Way, blocks: Vec<Block> },
+    /// UPDATE: the news.
+    News(News),
     /// NOTIFICATION: something is wrong, and I close the line.
     Goodbye { reason: u8, detail: u8 },
     /// KEEPALIVE: I am still here.
     StillHere,
 }
 use Message::*;
+
+/// Some blocks can no longer be reached through me, and others can.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct News {
+    pub taken_back: Vec<Block>,
+    /// The way to all the blocks in the next line.
+    pub way: Option<Way>,
+    pub blocks: Vec<Block>,
+}
 
 /// How a block can be reached.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,14 +60,7 @@ impl Message {
                 content.push(0); // no extra wishes
                 (1, content)
             }
-            News { way, blocks } => {
-                let about_way = way.to_bytes();
-                let mut content = vec![0, 0]; // nothing is taken back
-                content.extend((about_way.len() as u16).to_be_bytes());
-                content.extend(about_way);
-                blocks.iter().for_each(|one| content.extend(one.to_bytes()));
-                (2, content)
-            }
+            News(news) => (2, news.to_bytes()),
             Goodbye { reason, detail } => (3, vec![*reason, *detail]),
             StillHere => (4, vec![]),
         };
@@ -73,7 +75,7 @@ impl Message {
                 silence: u16::from_be_bytes([*s1, *s2]),
                 id: [*i1, *i2, *i3, *i4],
             }),
-            (2, content) => news(content),
+            (2, content) => News::from_bytes(content).map(Message::News),
             (3, [reason, detail, ..]) => Some(Goodbye {
                 reason: *reason,
                 detail: *detail,
@@ -175,15 +177,42 @@ fn take_part<'a>(bytes: &mut &'a [u8], size: usize) -> Option<&'a [u8]> {
 
 /// The content of an UPDATE has three parts: what is taken back, the facts
 /// about the way, and the blocks.
-fn news(mut content: &[u8]) -> Option<Message> {
-    let _taken_back = take_part(&mut content, 2)?;
-    let about_way = take_part(&mut content, 2)?;
-    let mut blocks = Vec::new();
-    while !content.is_empty() {
-        blocks.push(Block::take(&mut content)?);
+impl News {
+    fn to_bytes(&self) -> Vec<u8> {
+        let taken_back = to_bytes(&self.taken_back);
+        let way = self.way.as_ref().map(Way::to_bytes).unwrap_or_default();
+        let mut content = Vec::new();
+        for part in [taken_back, way] {
+            content.extend((part.len() as u16).to_be_bytes());
+            content.extend(part);
+        }
+        content.extend(to_bytes(&self.blocks));
+        content
     }
-    let way = Way::from_bytes(about_way)?;
-    Some(News { way, blocks })
+
+    fn from_bytes(mut content: &[u8]) -> Option<News> {
+        let taken_back = take_part(&mut content, 2)?;
+        let way = take_part(&mut content, 2)?;
+        let news = News {
+            taken_back: take_blocks(taken_back)?,
+            way: Way::from_bytes(way),
+            blocks: take_blocks(content)?,
+        };
+        // Blocks without a way are of no use.
+        (news.way.is_some() || news.blocks.is_empty()).then_some(news)
+    }
+}
+
+fn to_bytes(blocks: &[Block]) -> Vec<u8> {
+    blocks.iter().flat_map(|one| one.to_bytes()).collect()
+}
+
+fn take_blocks(mut bytes: &[u8]) -> Option<Vec<Block>> {
+    let mut blocks = Vec::new();
+    while !bytes.is_empty() {
+        blocks.push(Block::take(&mut bytes)?);
+    }
+    Some(blocks)
 }
 
 #[cfg(test)]
@@ -205,13 +234,14 @@ mod tests {
     }
 
     fn harbour_through_bridge() -> Message {
-        News {
-            way: Way {
+        News(News {
+            taken_back: vec![],
+            way: Some(Way {
                 path: vec![64502, 64505],
                 next: Ipv4Addr::new(10, 2, 0, 1),
-            },
+            }),
             blocks: vec![Block::from_text("10.5.0.0/16").unwrap()],
-        }
+        })
     }
 
     #[test]
@@ -235,26 +265,40 @@ mod tests {
         let digits = "00000012400101004002040201fbf6400304ac11000218cb0071";
         let byte = |i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap();
         let content: Vec<u8> = (0..digits.len()).step_by(2).map(byte).collect();
+        let news = News::from_bytes(&content).unwrap();
         let way = Way {
             path: vec![64502],
             next: Ipv4Addr::new(172, 17, 0, 2),
         };
-        let blocks = vec![Block::from_text("203.0.113.0/24").unwrap()];
-        assert_eq!(news(&content), Some(News { way, blocks }));
+        assert_eq!(news.way, Some(way));
+        assert_eq!(news.blocks, [Block::from_text("203.0.113.0/24").unwrap()]);
+        // At the end of its list, it sends an empty one.
+        assert_eq!(News::from_bytes(&[0; 4]), Some(News::default()));
+    }
+
+    #[test]
+    fn a_block_that_is_taken_back_needs_no_way() {
+        let harbour = Block::from_text("10.5.0.0/16").unwrap();
+        let news = News {
+            taken_back: vec![harbour],
+            ..News::default()
+        };
+        assert_eq!(news.to_bytes(), [0, 3, 16, 10, 5, 0, 0]);
+        assert_eq!(News::from_bytes(&news.to_bytes()), Some(news));
     }
 
     #[test]
     fn news_that_is_cut_off_is_refused() {
         let bytes = harbour_through_bridge().to_bytes();
         for end in HEAD..bytes.len() - 3 {
-            assert_eq!(news(&bytes[HEAD..end]), None, "{end}");
+            assert_eq!(News::from_bytes(&bytes[HEAD..end]), None, "{end}");
         }
     }
 
     #[test]
     fn a_very_long_path_fits_too() {
         let mut long = harbour_through_bridge();
-        if let News { way, .. } = &mut long {
+        if let News(News { way: Some(way), .. }) = &mut long {
             way.path = (1..=200).collect();
         }
         let bytes = long.to_bytes();
