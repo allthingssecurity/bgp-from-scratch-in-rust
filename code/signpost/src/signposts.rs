@@ -3,9 +3,19 @@
 
 use crate::block::Block;
 use crate::country::{Deal, Neighbours, Village};
+use crate::lists::{self, Answer};
 use crate::message::Way;
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
+
+/// Which of the public lists does this village look at?
+#[derive(Clone, Copy, Default, PartialEq, PartialOrd)]
+pub enum Checks {
+    #[default]
+    Nothing,
+    Owners,
+    OwnersAndWays,
+}
 
 pub struct Signposts {
     me: &'static Village,
@@ -15,6 +25,7 @@ pub struct Signposts {
     heard: BTreeMap<Block, BTreeMap<u16, Way>>,
     /// A mistake in the settings: I tell everybody everything.
     pub careless: bool,
+    pub checks: Checks,
 }
 
 impl Signposts {
@@ -27,6 +38,7 @@ impl Signposts {
             deals: neighbours.iter().map(deal).collect(),
             heard: BTreeMap::new(),
             careless: false,
+            checks: Checks::Nothing,
         };
         signposts.claim(me.block());
         signposts
@@ -34,22 +46,45 @@ impl Signposts {
 
     /// Say that a block is mine. Nobody checks whether that is true.
     pub fn claim(&mut self, block: Block) {
-        let way = Way {
-            path: vec![],
-            next: self.me.address(),
-        };
-        self.hear(self.me.number, block, way);
+        self.pretend(block, vec![]);
+    }
+
+    /// Invent a way, with other villages on it.
+    pub fn pretend(&mut self, block: Block, path: Vec<u16>) {
+        let next = self.me.address();
+        self.hear(self.me.number, block, Way { path, next });
     }
 
     /// Write down what a neighbour says. It takes the place of what the same
     /// neighbour has said about this block before.
     pub fn hear(&mut self, from: u16, block: Block, way: Way) {
+        let refused = self.why_not(from, block, &way).is_some();
         let ways = self.heard.entry(block).or_default();
         ways.remove(&from);
-        // Am I on this way myself? Then it is a circle.
-        if !way.path.contains(&self.me.number) {
+        if !refused {
             ways.insert(from, way);
         }
+    }
+
+    /// Is there a reason not to believe this?
+    pub fn why_not(&self, from: u16, block: Block, way: &Way) -> Option<&str> {
+        // Am I on this way myself? Then it is a circle.
+        if way.path.contains(&self.me.number) {
+            return Some("a circle");
+        }
+        let owner = *way.path.last()?;
+        if from == self.me.number || self.checks == Checks::Nothing {
+            return None;
+        }
+        let list = lists::owners();
+        if lists::may_announce(&list, owner, block) == Answer::Wrong {
+            return Some("refused: not the owner");
+        }
+        let possible = lists::way_is_possible(&way.path, self.deal(from));
+        if self.checks == Checks::OwnersAndWays && !possible {
+            return Some("refused: nobody would carry this");
+        }
+        None
     }
 
     /// The neighbour takes back what it has said about this block.
@@ -194,6 +229,25 @@ mod tests {
         assert_eq!(best(&mill), Some(64501));
         let told = mill.to_tell(HILL, block(HARBOUR)).unwrap();
         assert_eq!(told.path, [64501]);
+    }
+
+    #[test]
+    fn a_village_that_checks_refuses_false_news() {
+        let small = block("10.5.7.0/24");
+        for (checks, claim, invented) in [
+            (Checks::Nothing, true, true),
+            (Checks::Owners, false, true),
+            (Checks::OwnersAndWays, false, false),
+        ] {
+            let mut mill = mill();
+            mill.checks = checks;
+            mill.hear(HILL, small, way(&[64503]));
+            assert_eq!(mill.best(small).is_some(), claim);
+            // Hill has no road to Harbour, and Harbour doesn't pay it.
+            mill.deals.insert(HILL, NobodyPays);
+            mill.hear(HILL, block(HARBOUR), way(&[64503, 64505]));
+            assert_eq!(best(&mill) == Some(HILL), invented);
+        }
     }
 
     #[test]

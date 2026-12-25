@@ -4,6 +4,7 @@
 use crate::block::Block;
 use crate::country::{Road, VILLAGES, Village, by_name, name_of};
 use crate::country::{neighbours, roads};
+use crate::signposts::Checks;
 use crate::village::{Event, Office};
 use std::io::{Error, Result};
 use std::net::Ipv4Addr;
@@ -17,6 +18,7 @@ enum Later {
     Close(Vec<Road>),
     Letter(&'static Village, Ipv4Addr),
     Claim(&'static Village, Block),
+    Pretend(&'static Village, Block, &'static Village),
     Careless(&'static Village),
 }
 
@@ -25,6 +27,7 @@ enum Later {
 pub fn run(mut words: &[&str]) -> Result<()> {
     let mut roads = roads();
     let mut later = Vec::new();
+    let mut checks = [Checks::Nothing; VILLAGES.len()];
     while !words.is_empty() {
         words = match words {
             ["build", "all", rest @ ..] => {
@@ -46,10 +49,25 @@ pub fn run(mut words: &[&str]) -> Result<()> {
                 later.push(Later::Close(mine.copied().collect()));
                 rest
             }
-            ["claim", name, block, rest @ ..] => {
-                let not_a_block = || Error::other("this is not a block");
-                let block = Block::from_text(block).ok_or_else(not_a_block)?;
-                later.push(Later::Claim(find(name)?, block));
+            ["check", what @ ("owners" | "ways"), who, rest @ ..] => {
+                let what = match *what {
+                    "owners" => Checks::Owners,
+                    _ => Checks::OwnersAndWays,
+                };
+                for (one, checks) in VILLAGES.iter().zip(&mut checks) {
+                    if *who == "all" || one == find(who)? {
+                        *checks = what;
+                    }
+                }
+                rest
+            }
+            ["claim", name, text, rest @ ..] => {
+                later.push(Later::Claim(find(name)?, block(text)?));
+                rest
+            }
+            ["pretend", name, text, owner, rest @ ..] => {
+                let (me, owner) = (find(name)?, find(owner)?);
+                later.push(Later::Pretend(me, block(text)?, owner));
                 rest
             }
             ["careless", name, rest @ ..] => {
@@ -67,9 +85,9 @@ pub fn run(mut words: &[&str]) -> Result<()> {
 
     let letters = later.iter().any(|one| matches!(one, Later::Letter(..)));
     let mut offices = Vec::new();
-    for me in &VILLAGES {
+    for (me, checks) in VILLAGES.iter().zip(checks) {
         let loud = me.name == "Mill" && !letters;
-        offices.push(Office::open(me, neighbours(me, &roads), loud)?);
+        offices.push(Office::open(me, neighbours(me, &roads), loud, checks)?);
     }
     let office = |me: &Village| {
         let mine = offices.iter().find(|one| one.me == me);
@@ -93,6 +111,11 @@ pub fn run(mut words: &[&str]) -> Result<()> {
             Later::Claim(me, block) => {
                 println!("{} says: {block} is mine.", me.name);
                 office(me).tell(Event::Claim(block));
+            }
+            Later::Pretend(me, block, owner) => {
+                println!("{} says: {block} is one step behind me.", me.name);
+                let path = vec![owner.number];
+                office(me).tell(Event::Pretend(block, path));
             }
             Later::Careless(me) => {
                 println!("{} tells everybody everything.", me.name);
@@ -135,6 +158,11 @@ fn all_roads() -> Result<Vec<Road>> {
 fn find(name: &str) -> Result<&'static Village> {
     let nobody = || Error::other(format!("there is no village called {name}"));
     by_name(name).ok_or_else(nobody)
+}
+
+fn block(text: &str) -> Result<Block> {
+    let not_a_block = || Error::other(format!("{text} is not a block"));
+    Block::from_text(text).ok_or_else(not_a_block)
 }
 
 /// A new road between equals.

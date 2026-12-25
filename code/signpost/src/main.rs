@@ -3,6 +3,7 @@
 
 mod block;
 mod country;
+mod lists;
 mod map;
 mod message;
 mod signposts;
@@ -43,7 +44,8 @@ fn village(name: &str) -> Result<()> {
     let nobody = || Error::other(format!("there is no village called {name}"));
     let me = country::by_name(name).ok_or_else(nobody)?;
     let neighbours = country::neighbours(me, &country::roads());
-    let _office = village::Office::open(me, neighbours, true)?;
+    let _office =
+        village::Office::open(me, neighbours, true, Default::default())?;
     loop {
         std::thread::park();
     }

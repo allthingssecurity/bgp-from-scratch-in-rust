@@ -3,7 +3,7 @@
 use crate::block::Block;
 use crate::country::{HERE, Neighbours, Village, name_of};
 use crate::message::{Message, News, Way};
-use crate::signposts::Signposts;
+use crate::signposts::{Checks, Signposts};
 use crate::talk;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Error, Result};
@@ -25,6 +25,8 @@ pub enum Event {
     Close(u16),
     /// Somebody has typed in that this block is ours.
     Claim(Block),
+    /// Somebody has invented a way: this block, with these villages.
+    Pretend(Block, Vec<u16>),
     /// Somebody has made a mistake in the settings.
     Careless,
     /// Somebody wants to see all signposts.
@@ -81,6 +83,7 @@ impl Office {
         me: &'static Village,
         neighbours: Neighbours,
         loud: bool,
+        checks: Checks,
     ) -> Result<Office> {
         let taken = |e| Error::other(format!("door {}: {e}", me.door));
         let door = TcpListener::bind((HERE, me.door)).map_err(taken)?;
@@ -95,7 +98,7 @@ impl Office {
             sent: Arc::default(),
         };
         let one = office.clone();
-        thread::spawn(move || one.work(events));
+        thread::spawn(move || one.work(events, checks));
         // One line for each road: the smaller number goes to the larger.
         for (other, _) in office.neighbours.clone() {
             if me.number < other.number {
@@ -109,8 +112,9 @@ impl Office {
     }
 
     /// Take one event after the other from the desk.
-    fn work(&self, events: Receiver<Event>) {
+    fn work(&self, events: Receiver<Event>, checks: Checks) {
         let mut signposts = Signposts::new(self.me, &self.neighbours);
+        signposts.checks = checks;
         let mut lines = Lines::new();
         for event in events {
             match event {
@@ -130,8 +134,9 @@ impl Office {
                         let way = news.way.clone().expect("checked before");
                         let mut words =
                             format!("{block}: {}", names(&way.path));
-                        if way.path.contains(&self.me.number) {
-                            words += " (a circle)";
+                        if let Some(why) = signposts.why_not(from, block, &way)
+                        {
+                            words += &format!(" ({why})");
                         }
                         let hear = |s: &mut Signposts| s.hear(from, block, way);
                         self.change(
@@ -161,6 +166,11 @@ impl Office {
                     let words = format!("{block}: it is mine");
                     let claim = |s: &mut Signposts| s.claim(block);
                     self.change(&mut signposts, block, &lines, &words, claim);
+                }
+                Event::Pretend(block, path) => {
+                    let words = format!("{block}: I know a way");
+                    let pretend = |s: &mut Signposts| s.pretend(block, path);
+                    self.change(&mut signposts, block, &lines, &words, pretend);
                 }
                 Event::Careless => {
                     for (to, line) in &lines {

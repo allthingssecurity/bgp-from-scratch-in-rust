@@ -39,6 +39,11 @@ impl Block {
         u32::from(address) & mask(self.length) == self.start
     }
 
+    /// Is the other block the same one, or a part of this one?
+    pub fn covers(&self, other: Block) -> bool {
+        self.length <= other.length && self.has(other.start.into())
+    }
+
     /// The length, then only as many bytes as are needed.
     pub fn to_bytes(self) -> Vec<u8> {
         let needed = self.length.div_ceil(8) as usize;
