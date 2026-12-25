@@ -1,10 +1,12 @@
 //! signpost: a small program that tells other networks the way. For learning
 //! only.
 
+mod block;
 mod country;
 mod message;
 mod talk;
 
+use block::Block;
 use country::by_name;
 use std::io::{Error, Result};
 
@@ -17,8 +19,9 @@ fn main() {
             Ok(())
         }
         [name] => village(name),
+        ["is", address, "in", block] => is_in(address, block),
         _ => {
-            println!("signpost knows: Bridge, Mill");
+            println!("signpost knows: Bridge, Mill, is ADDRESS in BLOCK");
             Ok(())
         }
     };
@@ -35,4 +38,13 @@ fn village(name: &str) -> Result<()> {
         Some(bridge) if bridge != me => talk::visit(me, bridge),
         _ => talk::wait(me),
     }
+}
+
+/// Does the address belong to the block?
+fn is_in(address: &str, block: &str) -> Result<()> {
+    let address = address.parse().map_err(Error::other)?;
+    let not_a_block = || Error::other(format!("{block} is not a block"));
+    let block = Block::from_text(block).ok_or_else(not_a_block)?;
+    println!("{}", if block.has(address) { "yes" } else { "no" });
+    Ok(())
 }

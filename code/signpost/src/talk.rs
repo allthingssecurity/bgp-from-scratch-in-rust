@@ -2,6 +2,7 @@
 
 use crate::country::{HERE, Village, by_number};
 use crate::message::Message::{self, *};
+use crate::message::Way;
 use std::io::{Error, ErrorKind, Result, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -35,7 +36,7 @@ fn talk(me: &Village, mut line: TcpStream) -> Result<()> {
     let hello = Open {
         number: me.number,
         silence: SILENCE,
-        id: [10, (me.number - 64500) as u8, 0, 1],
+        id: me.address().octets(),
     };
     line.write_all(&hello.to_bytes())?;
     println!("{:7} says OPEN: I am {}", me.name, me.number);
@@ -57,6 +58,15 @@ fn talk(me: &Village, mut line: TcpStream) -> Result<()> {
     let silence = Duration::from_secs(silence.min(SILENCE).into());
     let letters = letter_box(line.try_clone()?, silence / 3);
     letters.send(StillHere).map_err(Error::other)?;
+    let mine = News {
+        way: Way {
+            path: vec![me.number],
+            next: me.address(),
+        },
+        blocks: vec![me.block()],
+    };
+    println!("{:7} says UPDATE: {} through me", me.name, me.block());
+    letters.send(mine).map_err(Error::other)?;
     let result = listen(me, other, &mut line, silence);
     if result.is_err() {
         let _ = letters.send(Goodbye {
@@ -82,6 +92,14 @@ fn listen(
             Ok(Goodbye { .. }) => {
                 println!("{:7} hears NOTIFICATION: goodbye", me.name);
                 return Ok(());
+            }
+            Ok(News { way, blocks }) => {
+                for block in blocks {
+                    println!(
+                        "{:7} hears UPDATE: {block}, the way is {:?}, send to {}",
+                        me.name, way.path, way.next
+                    );
+                }
             }
             Ok(message) => {
                 println!(
