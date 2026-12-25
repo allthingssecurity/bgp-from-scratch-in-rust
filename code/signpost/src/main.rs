@@ -25,11 +25,12 @@ fn main() {
         }
         ["country", ref rest @ ..] => map::run(rest),
         ["world", ref addresses @ ..] => world(addresses),
+        ["meet", "BIRD"] => meet_bird(),
         [name] => village(name),
         ["is", address, "in", block] => is_in(address, block),
         _ => {
             println!(
-                "signpost knows: country, world, Mill, is ADDRESS in BLOCK"
+                "signpost knows: country, world, meet BIRD, Mill, is ADDRESS in BLOCK"
             );
             Ok(())
         }
@@ -46,6 +47,17 @@ fn village(name: &str) -> Result<()> {
     let neighbours = country::neighbours(me, &country::roads());
     let _office =
         village::Office::open(me, neighbours, true, Default::default())?;
+    loop {
+        std::thread::park();
+    }
+}
+
+/// Mill has a road to BIRD, and to nobody else.
+fn meet_bird() -> Result<()> {
+    let neighbours = vec![(&country::BIRD, country::Deal::IPay)];
+    let mill = &country::VILLAGES[0];
+    let _office =
+        village::Office::open(mill, neighbours, true, Default::default())?;
     loop {
         std::thread::park();
     }

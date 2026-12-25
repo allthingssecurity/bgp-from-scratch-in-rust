@@ -22,6 +22,9 @@ pub const VILLAGES: [Village; 5] = [
     village("Harbour", 64505, 1795),
 ];
 
+/// A program that networks use, in the role of a sixth village.
+pub const BIRD: Village = village("BIRD", 64510, 1790);
+
 const fn village(name: &'static str, number: u16, door: u16) -> Village {
     Village { name, number, door }
 }
@@ -92,7 +95,11 @@ pub fn by_name(name: &str) -> Option<&'static Village> {
 
 /// For the screen: names are easier to read than numbers.
 pub fn name_of(number: u16) -> String {
-    match VILLAGES.iter().find(|one| one.number == number) {
+    match VILLAGES
+        .iter()
+        .chain([&BIRD])
+        .find(|one| one.number == number)
+    {
         Some(village) => village.name.to_string(),
         None => number.to_string(),
     }
